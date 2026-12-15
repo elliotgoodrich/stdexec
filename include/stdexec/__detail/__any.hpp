@@ -483,6 +483,15 @@ namespace STDEXEC::__any  // NOLINT(bugprone-std-namespace-modification)
       STDEXEC::__die(__pure_virt_msg, "indirect_bind");
     }
 
+    //! The model that holds what this model refers to: this model itself,
+    //! unless it is a __forwarding_reference_model, which returns the model it
+    //! forwards to.
+    [[nodiscard]]
+    constexpr virtual __iroot const *__forward_() const noexcept
+    {
+      return this;
+    }
+
    private:
     template <template <class> class, class, class, size_t, size_t>
     friend struct __interface_base;
@@ -748,6 +757,41 @@ namespace STDEXEC::__any  // NOLINT(bugprone-std-namespace-modification)
     }
   };
 
+  //////////////////////////////////////////////////////////////////////////////
+  // __forwarding_reference_model
+  //
+  // What a value model binds a reference proxy of its own interface to in a
+  // constant evaluation (see __value_model::__indirect_bind_). It forwards to
+  // that model through the model's virtual functions, so it depends only on
+  // the interface. A __reference_model<_Interface, _Value> would do too, but
+  // __indirect_bind_ is virtual, so every value model would instantiate one,
+  // and all of the interface's virtual functions with it, at a cost of a
+  // second model per type erased - only to support constant evaluation, since
+  // at run time a reference proxy points at the model itself.
+  template <template <class> class _Interface>
+  struct __forwarding_reference_root;
+
+  template <template <class> class _Interface>
+  struct __forwarding_reference_model final
+    : _Interface<__mcall1<__bases_of<_Interface>, __forwarding_reference_root<_Interface>>>
+  {
+    using __base_t =
+      _Interface<__mcall1<__bases_of<_Interface>, __forwarding_reference_root<_Interface>>>;
+    using __base_t::__base_t;
+
+    // Copies this reference: another that forwards to the same model.
+    constexpr void __indirect_bind_(__storage_ref __storage) const noexcept final
+    {
+      STDEXEC::__any::__emplace_into<__forwarding_reference_model>(std::allocator<std::byte>{},
+                                                                   __storage,
+                                                                   *this->__target_);
+    }
+  };
+
+  // Does a model forward to another (is it a __forwarding_reference_model)?
+  template <class _Root>
+  concept __forwarding_root = requires { requires bool(_Root::__forwards); };
+
   // reference proxy
   template <template <class> class _Interface>
   struct __reference_proxy_root;
@@ -796,17 +840,14 @@ namespace STDEXEC::__any  // NOLINT(bugprone-std-namespace-modification)
       __reset(*this);
     }
 
-    // Makes a reference that finds the value through this model. Defined here
-    // rather than in __value_root, for the same reason as __reference_model's:
-    // __reference_model's member functions name __value_root.
+    // Makes a reference that forwards to this model (see
+    // __forwarding_reference_model).
     constexpr void __indirect_bind_(__storage_ref __storage) const noexcept final
     {
-      __iroot *__root_ptr = const_cast<__value_model *>(this);
-      STDEXEC::__any::__emplace_into<__reference_model<_Interface, _Value>>(
+      STDEXEC::__any::__emplace_into<__forwarding_reference_model<_Interface>>(
         std::allocator<std::byte>{},  // not used
         __storage,
-        static_cast<_Value *>(nullptr),
-        __root_ptr);
+        static_cast<__iabstract<_Interface> const &>(*this));
     }
 
     // This is a virtual override if _Interface extends __icopyable
@@ -902,6 +943,67 @@ namespace STDEXEC::__any  // NOLINT(bugprone-std-namespace-modification)
     {
       return const_cast<void *>(static_cast<void const *>(std::addressof(__value(*this))));
     }
+  };
+
+  //////////////////////////////////////////////////////////////////////////////
+  // __forwarding_reference_root
+  template <template <class> class _Interface>
+  struct STDEXEC_ATTRIBUTE(empty_bases) __forwarding_reference_root
+    : __iabstract<_Interface>
+    , __box_root_kind<__box_kind::__object, __root_kind::__by_reference>
+  {
+    using __value_type     = __iabstract<_Interface>;
+    using __interface_type = __iabstract<_Interface>;
+    using __forwarding_reference_root::__box_root_kind::__box_kind;
+    static constexpr bool __forwards = true;
+
+    constexpr explicit __forwarding_reference_root(__iabstract<_Interface> const &__model) noexcept
+      : __target_(std::addressof(__model))
+    {}
+
+    __forwarding_reference_root(__forwarding_reference_root &&)            = delete;
+    __forwarding_reference_root &operator=(__forwarding_reference_root &&) = delete;
+
+    // The model forwarded to, whose virtual functions do the work
+    template <class _Self>
+    [[nodiscard]]
+    static constexpr auto __value_(_Self &&__self) noexcept -> auto &&
+    {
+      using __to_ref_t = __copy_cvref_t<_Self &&, __iabstract<_Interface>>;
+      return static_cast<__to_ref_t>(const_cast<__iabstract<_Interface> &>(*__self.__target_));
+    }
+
+    [[nodiscard]]
+    constexpr bool __empty_() const noexcept final
+    {
+      return false;
+    }
+
+    constexpr void __reset_() noexcept final
+    {
+      // no-op
+    }
+
+    [[nodiscard]]
+    constexpr __type_index const &__type_() const noexcept final
+    {
+      return __type(*__target_);
+    }
+
+    [[nodiscard]]
+    constexpr void *__data_() const noexcept final
+    {
+      return __data(const_cast<__iabstract<_Interface> &>(*__target_));
+    }
+
+    [[nodiscard]]
+    constexpr __iroot const *__forward_() const noexcept final
+    {
+      return __target_;
+    }
+
+   protected:
+    __iabstract<_Interface> const *__target_;
   };
 
   //////////////////////////////////////////////////////////////////////////////
@@ -1594,10 +1696,22 @@ namespace STDEXEC::__any  // NOLINT(bugprone-std-namespace-modification)
       auto *__model_ptr = std::addressof(__value(*__proxy_ptr));
 
       // If CvProxy is a reference proxy that stores the model indirectly, then __model_ptr
-      // points to a reference model. Otherwise, it points to a value model.
-      return __is_reference_(__proxy_ptr)
-             ? __value_ptr_(STDEXEC::__polymorphic_downcast<__reference_model *>(__model_ptr))
-             : __value_ptr_(STDEXEC::__polymorphic_downcast<__value_model *>(__model_ptr));
+      // points to a reference model, or, in a constant evaluation, possibly to one that
+      // forwards to a value model. Otherwise, it points to a value model.
+      if (!__is_reference_(__proxy_ptr))
+        return __value_ptr_(STDEXEC::__polymorphic_downcast<__value_model *>(__model_ptr));
+
+      STDEXEC_IF_CONSTEVAL
+      {
+        __iroot const *__target_ptr = (*__model_ptr).__forward_();
+        if (__target_ptr != __model_ptr)
+        {
+          using __cv_root_t = __copy_cvref_t<_CvProxy, __iroot>;
+          return __value_ptr_(STDEXEC::__polymorphic_downcast<__value_model *>(
+            const_cast<__cv_root_t *>(__target_ptr)));
+        }
+      }
+      return __value_ptr_(STDEXEC::__polymorphic_downcast<__reference_model *>(__model_ptr));
     }
   };
 
@@ -2115,11 +2229,20 @@ namespace STDEXEC::__any  // NOLINT(bugprone-std-namespace-modification)
         // Only models (not proxies) compare their values.
         return STDEXEC::__die<bool>(__pure_virt_msg, "equal_to");
       }
+      else if constexpr (__forwarding_root<_Base>)
+      {
+        // The model forwarded to compares its value.
+        return __value(*this).__equal_to(__other, __other_is_reference);
+      }
       else
       {
         using __value_type = __value_of_t<__iequality_comparable>;
         STDEXEC_IF_CONSTEVAL
         {
+          // Only a constant evaluation makes models that forward to another.
+          if (__iroot const *__target_ptr = __other.__forward_(); __target_ptr != &__other)
+            return this->__equal_to(*__target_ptr, false);  // forwards to a value model
+
           // A cast from void* is not a constant expression before C++26.
           using __reference_root_t = _Base::__reference_root_type;
           using __value_root_t     = _Base::__value_root_type;

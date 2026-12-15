@@ -251,6 +251,16 @@ namespace
     any::__any_ptr<ibaz> pifoo = any::__addressof(m);
     [[maybe_unused]]
     auto y = any::__any_cast<foobar<T>>(pifoo);
+
+    // A copy of a reference to m refers to m too.
+    any::__any_ptr<ibaz> pifoo2 = pifoo;
+    (*pifoo2).foo();
+    if (any::__any_cast<foobar<T>>(pifoo2) != y || any::__type(*pifoo2) != any::__type(m))
+      STDEXEC_THROW("error");
+    any::__any_cptr<any::__iequality_comparable> pa  = any::__caddressof(a);
+    any::__any_cptr<any::__iequality_comparable> pa2 = pa;
+    if (!(*pa2 == b) || !(b == *pa2) || !(*pa2 == *pa))
+      STDEXEC_THROW("error");
   }
 #endif
 
