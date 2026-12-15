@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 SRC = HERE / "sources"
 
-CPU_TUS = ["include_only", "pipeline", "deep_chain", "task"]
+CPU_TUS = ["include_only", "pipeline", "deep_chain", "task", "spawn", "any_sender", "exec_task"]
 CUDA_TUS = ["nvexec_pipeline"]
 
 
@@ -44,7 +44,11 @@ def profile(kind, cxx, std, inc):
         "msvc": (msvc, CPU_TUS, [cxx]),  # cl prints its banner to stderr
         "nvcc": (nvcc, CPU_TUS + CUDA_TUS, [cxx, "--version"]),
         # nvc++ has no coroutine support, so exec::task cannot be compiled.
-        "nvc++": (nvcxx, [t for t in CPU_TUS if t != "task"] + CUDA_TUS, [cxx, "--version"]),
+        "nvc++": (
+            nvcxx,
+            [t for t in CPU_TUS if t not in ("task", "exec_task")] + CUDA_TUS,
+            [cxx, "--version"],
+        ),
     }[kind]
 
 
